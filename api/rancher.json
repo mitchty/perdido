@@ -1,6 +1,21 @@
 [
   {
-    "rancher_version": "v2.15.4",
+    "rancher_version": "v2.16.1",
+    "rke2": {
+      "max": "v1.37.3+rke2r1",
+      "min": "v1.35.11+rke2r1"
+    },
+    "k3s": {
+      "max": "v1.37.3+k3s1",
+      "min": "v1.35.11+k3s1"
+    },
+    "k8s": {
+      "max": "v1.37.3",
+      "min": "v1.35.11"
+    }
+  },
+  {
+    "rancher_version": "v2.15.5",
     "rke2": {
       "max": "v1.36.7+rke2r1",
       "min": "v1.34.13+rke2r1"
@@ -15,7 +30,7 @@
     }
   },
   {
-    "rancher_version": "v2.14.8",
+    "rancher_version": "v2.14.9",
     "rke2": {
       "max": "v1.35.11+rke2r1",
       "min": "v1.33.13+rke2r2"
@@ -30,7 +45,7 @@
     }
   },
   {
-    "rancher_version": "v2.13.12",
+    "rancher_version": "v2.13.13",
     "rke2": {
       "max": "v1.34.13+rke2r1",
       "min": "v1.32.13+rke2r1"
@@ -45,7 +60,7 @@
     }
   },
   {
-    "rancher_version": "v2.12.16",
+    "rancher_version": "v2.12.17",
     "rke2": {
       "max": "v1.33.13+rke2r2",
       "min": "v1.31.14+rke2r1"
