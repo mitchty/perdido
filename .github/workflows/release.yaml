@@ -166,7 +166,7 @@ jobs:
           authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
 
       - name: Build macOS binary
-        run: nix build .#perdido -L
+        run: nix build .#perdido-portable -L
 
       - name: Prepare artifact
         run: |
