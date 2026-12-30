@@ -17,8 +17,8 @@ pub enum VmError {
     #[error("timed out after {after:?} waiting for {what}")]
     Timeout { what: &'static str, after: Duration },
 
-    #[error("vm instance entered the Failed phase")]
-    VmiFailed,
+    #[error("vm instance entered the Failed phase ({0})")]
+    VmiFailed(String),
 
     #[error("the vm has no running instance")]
     NoInstance,

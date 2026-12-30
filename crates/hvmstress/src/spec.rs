@@ -112,7 +112,10 @@ impl VmSpec {
                 },
             },
             "spec": {
-                "runStrategy": "RerunOnFailure",
+                // Manual, so KubeVirt never quietly brings a failed instance
+                // back, a failure is what this tool is looking for. It does
+                // mean the VM has to be started once it is made.
+                "runStrategy": "Manual",
                 "template": {
                     "metadata": { "labels": { "harvesterhci.io/vmName": name } },
                     "spec": {
@@ -192,6 +195,14 @@ mod tests {
                 disk_size: "40Gi".into(),
             }
         );
+    }
+
+    #[test]
+    fn nothing_brings_a_failed_instance_back_on_its_own() {
+        let vm = spec().manifest("vm-1", "default", "abc");
+        assert_eq!(vm["spec"]["runStrategy"], "Manual");
+        // The old boolean form would override the strategy.
+        assert!(vm["spec"].get("running").is_none());
     }
 
     #[test]

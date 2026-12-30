@@ -195,7 +195,10 @@ impl Cluster {
             let vmi = vmis.get_opt(name).await?;
             match vmi.as_ref().and_then(instance_state) {
                 Some((uid, _)) if Some(uid) == previous => {}
-                Some((_, "Failed")) => return Err(VmError::VmiFailed),
+                Some((_, "Failed")) => {
+                    let detail = vmi.as_ref().map(failure_detail).unwrap_or_default();
+                    return Err(VmError::VmiFailed(detail));
+                }
                 Some((uid, "Running")) => return Ok(uid.to_owned()),
                 _ => {}
             }
@@ -203,13 +206,36 @@ impl Cluster {
         }
     }
 
-    /// Wait until the guest console of the instance `uid` shows a login
-    /// prompt, following the serial console log of its virt-launcher pod.
+    /// Wait until the guest console of the instance `uid` of the VM `name`
+    /// shows a login prompt, following the serial console log of its
+    /// virt-launcher pod.
     ///
     /// # Errors
-    /// Never fails on its own, the log or pod not being ready yet is retried
-    /// so callers must bound this with a timeout.
-    pub async fn wait_login(&self, uid: &str) -> Result<(), VmError> {
+    /// Fails if the instance goes to `Failed` while waiting, nothing else
+    /// would ever bring it back. The log or pod not being ready yet is
+    /// retried so callers must still bound this with a timeout.
+    pub async fn wait_login(&self, name: &str, uid: &str) -> Result<(), VmError> {
+        tokio::select! {
+            seen = self.follow_until_login(uid) => seen,
+            failed = self.watch_for_failure(name, uid) => Err(failed),
+        }
+    }
+
+    /// Resolves with why, once the instance `uid` of the VM `name` is `Failed`.
+    async fn watch_for_failure(&self, name: &str, uid: &str) -> VmError {
+        let vmis = self.dynamic(&self.vmi);
+        loop {
+            // An api hiccup here must not fail a VM, the next poll tries again.
+            if let Ok(Some(vmi)) = vmis.get_opt(name).await
+                && instance_state(&vmi) == Some((uid, "Failed"))
+            {
+                return VmError::VmiFailed(failure_detail(&vmi));
+            }
+            tokio::time::sleep(POLL).await;
+        }
+    }
+
+    async fn follow_until_login(&self, uid: &str) -> Result<(), VmError> {
         loop {
             match self.follow_console(uid).await {
                 Ok(true) => return Ok(()),
@@ -599,12 +625,21 @@ impl Cluster {
     /// # Errors
     /// Fails if the restart request can't be built or the apiserver refuses it.
     pub async fn restart(&self, name: &str) -> Result<(), VmError> {
-        let virtual_machines = format!(
-            "/apis/subresources.kubevirt.io/v1/namespaces/{}/virtualmachines",
-            self.namespace
-        );
-        let request = Request::new(virtual_machines)
-            .replace_subresource("restart", name, &PostParams::default(), b"{}".to_vec())
+        self.vm_action("restart", name).await
+    }
+
+    /// Ask KubeVirt to start the VM `name`. VMs are made with the `Manual` run
+    /// strategy, which leaves them stopped until this is asked.
+    ///
+    /// # Errors
+    /// Fails if the start request can't be built or the apiserver refuses it.
+    pub async fn start(&self, name: &str) -> Result<(), VmError> {
+        self.vm_action("start", name).await
+    }
+
+    async fn vm_action(&self, action: &str, name: &str) -> Result<(), VmError> {
+        let request = Request::new(subresources_path(&self.namespace))
+            .replace_subresource(action, name, &PostParams::default(), b"{}".to_vec())
             .map_err(kube::Error::BuildRequest)?;
         self.client.request_text(request).await?;
         Ok(())
@@ -770,8 +805,70 @@ fn live_migratable(vmi: &DynamicObject) -> bool {
         .any(|condition| condition["type"] == "LiveMigratable" && condition["status"] == "True")
 }
 
+/// What KubeVirt recorded about an instance that ended up `Failed`: the node
+/// it was on, the phases it went through to get there, and every condition
+/// that isn't true along with why. Failed is all the phase says by itself.
+fn failure_detail(vmi: &DynamicObject) -> String {
+    let status = &vmi.data["status"];
+    let mut parts = Vec::new();
+
+    parts.push(format!(
+        "node {}",
+        node_name(vmi).unwrap_or("never assigned")
+    ));
+
+    let mut transitions: Vec<(&str, &str)> = status["phaseTransitionTimestamps"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|t| {
+            Some((
+                t["phaseTransitionTimestamp"].as_str()?,
+                t["phase"].as_str()?,
+            ))
+        })
+        .collect();
+    // RFC 3339 timestamps in one zone sort as text.
+    transitions.sort_unstable();
+    if !transitions.is_empty() {
+        let phases: Vec<&str> = transitions.iter().map(|(_, phase)| *phase).collect();
+        parts.push(format!("phases {}", phases.join(" > ")));
+    }
+
+    for condition in status["conditions"].as_array().into_iter().flatten() {
+        if condition["status"] == "True" {
+            continue;
+        }
+        let text: Vec<&str> = ["reason", "message"]
+            .iter()
+            .filter_map(|key| condition[*key].as_str())
+            .filter(|text| !text.is_empty())
+            .collect();
+        parts.push(format!(
+            "{}={}: {}",
+            condition["type"].as_str().unwrap_or("?"),
+            condition["status"].as_str().unwrap_or("?"),
+            if text.is_empty() {
+                "no reason given".to_owned()
+            } else {
+                text.join(", ")
+            }
+        ));
+    }
+
+    if let Some(reason) = status["reason"].as_str() {
+        parts.push(format!("reason {reason}"));
+    }
+    parts.join("; ")
+}
+
 fn node_name(vmi: &DynamicObject) -> Option<&str> {
     vmi.data["status"]["nodeName"].as_str()
+}
+
+/// Where the lifecycle requests (start, restart) of the VMs in `namespace` go.
+fn subresources_path(namespace: &str) -> String {
+    format!("/apis/subresources.kubevirt.io/v1/namespaces/{namespace}/virtualmachines")
 }
 
 /// Why the instance `vmi` can't be live migrated, `None` if it can. `nodes`
@@ -1052,6 +1149,43 @@ mod tests {
     #[test]
     fn nodes_that_cant_be_listed_leave_it_to_kubevirt() {
         assert_eq!(migration_blocker(&migratable_on("node-0"), None), None);
+    }
+
+    #[test]
+    fn lifecycle_requests_go_to_the_kubevirt_subresource_api() {
+        assert_eq!(
+            subresources_path("hvm-abc"),
+            "/apis/subresources.kubevirt.io/v1/namespaces/hvm-abc/virtualmachines"
+        );
+    }
+
+    #[test]
+    fn a_failed_instance_says_where_it_was_how_it_got_there_and_why() {
+        let vmi = instance_with(json!({
+            "phase": "Failed",
+            "nodeName": "node-1",
+            "phaseTransitionTimestamps": [
+                { "phase": "Failed", "phaseTransitionTimestamp": "2026-12-30T19:29:30Z" },
+                { "phase": "Pending", "phaseTransitionTimestamp": "2026-12-30T19:22:40Z" },
+                { "phase": "Scheduled", "phaseTransitionTimestamp": "2026-12-30T19:22:50Z" },
+            ],
+            "conditions": [
+                { "type": "Ready", "status": "False", "reason": "PodTerminating", "message": "pod gone" },
+                { "type": "LiveMigratable", "status": "True" },
+                { "type": "Synchronized", "status": "False" },
+            ],
+        }));
+        assert_eq!(
+            failure_detail(&vmi),
+            "node node-1; phases Pending > Scheduled > Failed; \
+             Ready=False: PodTerminating, pod gone; Synchronized=False: no reason given"
+        );
+    }
+
+    #[test]
+    fn a_failed_instance_that_never_got_a_node_still_has_something_to_say() {
+        let vmi = instance_with(json!({ "phase": "Failed" }));
+        assert_eq!(failure_detail(&vmi), "node never assigned");
     }
 
     #[test]

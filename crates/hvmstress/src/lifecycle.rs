@@ -220,6 +220,10 @@ impl AsyncTryTransitionable<Created, Failed> for Vm<Pending> {
             Failed
         );
         info!("created");
+        // Made with the Manual run strategy so nothing starts it, or restarts
+        // it after a failure, but this.
+        try_recover_async!(plan.cluster.start(&self.ctx.name), self, Failed);
+        info!("start requested");
         Ok(Vm {
             ctx: self.ctx,
             state: Created,
@@ -264,7 +268,7 @@ impl AsyncTryTransitionable<LoggedIn, Failed> for Vm<Booted> {
             within(
                 "a login prompt on the console",
                 plan.timeout,
-                plan.cluster.wait_login(&self.state.uid)
+                plan.cluster.wait_login(&self.ctx.name, &self.state.uid)
             ),
             self,
             Failed
@@ -313,7 +317,7 @@ impl AsyncTryTransitionable<LoggedIn, Failed> for Vm<Restarted> {
                 .cluster
                 .wait_running(&self.ctx.name, Some(&self.state.previous_uid))
                 .await?;
-            plan.cluster.wait_login(&uid).await?;
+            plan.cluster.wait_login(&self.ctx.name, &uid).await?;
             Ok::<_, VmError>(uid)
         };
         let uid = try_recover_async!(

@@ -165,6 +165,8 @@ The live view needs a real terminal/pty/tty with ~TERM~ set to something other t
 
 A VM fails if any phase errors or takes longer than ~--phase-timeout~, ie it never boots or never gets to a login prompt on its console in a set time.
 
+An instance KubeVirt marks ~Failed~ fails its VM right away, and the failure says where it was, what phases it went through, and the reason KubeVirt gave. VMs are created with the ~Manual~ run strategy and started by hvmstress itself, so KubeVirt never quietly replaces a failed instance the way ~RerunOnFailure~ does and hides what went wrong.
+
 - By default the whole run stops on first failure. All other VMs are deleted and the failed vm is *kept* for debugging root cause.
 - With the ~--chaos~ switch the failure is noted, the failed VM is retained, and a replacement vm is spawned so the load stays at the count passed in via ~-j~. After ~--max-failures~ in total, the tool will give up, so a broken cluster can't spawn replacements forever and use resources limitlessly.
 
