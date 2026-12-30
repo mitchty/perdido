@@ -1,5 +1,16 @@
 * Perdido
 
+A repo for stuff I keep missing. Right now that is two binaries sharing a cargo workspace:
+
+| binary    | what it is                                                      |
+|-----------+-----------------------------------------------------------------|
+| ~perdido~   | scrapes the "missing" Rancher support matrix api                |
+| ~hvmstress~ | stress/chaos monkey for virtual machines on a Harvester cluster |
+
+Both ship as a static linux binary, a macOS binary and a windows exe on the [[https://github.com/mitchty/perdido/releases][releases page]], see [[Getting the binaries]].
+
+* perdido
+
 It means "missing" in Portuguese. Here to provide the "missing" api for what is supported in rancher.
 
 I made AI build most of it, parsing html is not my favorite thing and the result is good enough to start using in other things which is the real use case.
@@ -46,29 +57,181 @@ json[3].k8s = {};
 json[3].k8s.max = "v1.33.13";
 #+end_src
 
-** Building
+* hvmstress
 
-Its a cargo package you should be able to run it "normally", but dependency management is a you thing. Otherwise the nix flake provides all the batteries needed.
+A chaos monkey for running virtual machines on [[https://harvesterhci.io][Harvester]] mostly to test external csi providers. It creates N VMs, waits for each to get to a login prompt on its serial console, and then keeps doing things to each randomly, e.g. restarting them, live migrating them to other nodes, and snapshotting them, until something breaks or you stop it. Every time a VM is restarted it has to come back to a login prompt, if it doesn't that is a fatal finding and the tool will halt work leaving the failed vm around for debugging.
 
-Run the test suite which is mostly html fragment parsing to prove out functions really.
+It talks to the cluster via kubernetes directly.
+
+** Running it
+
+On a harvester cluster with ~KUBECONFIG~ set, a run will look like so:
 
 #+begin_src sh
-nix flake check
+hvmstress --run-namespace -j 5 --memory 16Gi --cores 4 --storage-class appropriate-storage-class --network namespace/name --image source-vm-image
 #+end_src
 
+That will create five VMs, each in a uniquely named run namespace, and runs until you press ctrl-c or something fails. To instead limit a run to a certain amount of actions, think the reboot/snapshot/migrate steps as actions you would instead do:
 
-Build the static linux binary to run elsewhere I guess, not sure why you'd want to.
+#+begin_src sh
+hvmstress -j 1 --max-actions 6 --storage-class appropriate-storage-class --image source-vm-image
+#+end_src
+
+For now you need to have the storage class, vm network, and image already present in the cluster. The VM manifest the KubeVirt/Harvester objects is hard coded directly into the binary.
+
+No cluster to run on? ~--dry-run~ (or ~-n~ like ~make -n~) runs simulated VMs through the same cycle, every fifth one failing, which is handy for seeing what the live view and the failure handling look like if you just want to see what this kaiju does.
+
+** Options that matter
+
+Run ~hvmstress --help~ for everything. The following are the likely useful ones:
+
+| option             | default       | what it does                                                                      |
+|--------------------+---------------+-----------------------------------------------------------------------------------|
+| ~-j~, ~--jobs~         | 1             | Number of VMs to run in parallel, like ~make -j~                                    |
+| ~--max-actions~      | none          | Stop each VM after this many actions are completed successfully                   |
+| ~--chaos~            | off           | A failed VM is recorded and replaced instead of stopping the run with this switch |
+| ~--max-failures~     | 10            | Also with ~--chaos~, give up once this many VMs in total have failed                |
+| ~--seed~             | random        | Replay what actions are done to each VM, printed at the start of every run        |
+| ~--namespace~        | ~default~       | Namespace for the test run, created if it doesn't exist                           |
+| ~--run-namespace~    | off           | Give the run its own namespace like: ~hvm-<run id>~                                 |
+| ~--keep~             | off           | Don't delete the VMs when the run ends                                            |
+| ~--migration-target~ | ~random~        | ~random~ node other than the VM's own, or ~scheduler~ to let kubernetes choose        |
+| ~--snapshots~        | ~auto~          | snapshot VMs if the cluster can, ~off~ to never snapshot                            |
+| ~--snapshot-api~     | auto detect   | ~harvester~ (~VirtualMachineBackup~) or ~kubevirt~ (~VirtualMachineSnapshot~)             |
+| ~--max-snapshots~    | 3             | Total snapshots kept per VM, with oldest being pruned to not                      |
+| ~--phase-timeout~    | 900           | Max seconds any phase, may take before the VM counts as failing that phase        |
+| ~--start-jitter-ms~  | 500           | Jitter to reduce thundering herd churn once                                       |
+| ~--max-rows~         | fits terminal | How many VMs get a row in the live view output                                    |
+| ~-n~, ~--dry-run~      | off           | Simulate only what would happen, like ~make -n~                                     |
+
+And what the VMs are made of:
+
+| option          | default | what it is                                                                                |
+|-----------------+---------+-------------------------------------------------------------------------------------------|
+| ~--storage-class~ | none    | StorageClass of the root disk, *required*, see below                                        |
+| ~--image~         | none    | Harvester image the root disk is cloned from, *required*, see below                         |
+| ~--network~       | none    | multus network of the nic as ~namespace/name~, without one the VM has no nic and no network |
+| ~--cores~         | 2       | vCPUs                                                                                     |
+| ~--memory~        | ~2Gi~     | memory                                                                                    |
+| ~--disk-size~     | ~40Gi~    | root disk size nb: a block mode, ReadWriteMany claim                                      |
+
+The defaults for the storage class and image are required at runtime, and hvmstress refuses to start without them.
+
+#+begin_example
+$ hvmstress --storage-class fast
+error: --image must be set, there is nothing it could default to that would work on your cluster
+#+end_example
+
+VMs are named ~hvm-<run id>-NNN~ and labelled with ~hvmstress/run=<run id>~, to make leftovers easy to find. The guest is set up with cloud-init, with the serial console logged and a getty forced on it so there is always a login prompt to wait for. The password is ~changeme~, these are throwaway test VMs they are not designed to be secure.
+
+** What hvmstress is actually doing
+
+Every VM goes through the same lifecycle though not exactly the same for each vm:
+
+#+begin_example
+create -> boot -> initial-login -> (an action, then back to a login) -> ... -> done
+#+end_example
+
+The actions are picked at random from what the cluster can support:
+
+- *restart*: a KubeVirt restart. Waits for a new VM instance and for it to show a login prompt, ~verify-login~ phase.
+- *migrate*: a live migration of the vm to another hypervisor. By default hvmstress picks the target itself, a random schedulable node other than the one the VM is on, so every node gets a turn instead of whichever the scheduler might prefer due to cpu/memory constraints. It is only an option while there are nodes that can be destinations, if the VM isn't live migratable or there is no schedulable node it is skipped at runtime and you get a warning like ~cannot migrate vm hvm-6b33d18a-010 at this time, no available nodes for migration~. It is checked at action exectution time so you can reboot nodes or cordon them at runtime.
+- *snapshot*: a VM snapshot, only possible if the storage class's CSI driver has a ~VolumeSnapshotClass~ and the cluster can actually snapshot a VM, checked only once at the start of the run. If not possible, a warning says why and snapshots are skipped as a possible action for the run.
+
+A migration or a snapshot says nothing on the console, so a max of two of those actions happen restart is forced, which is there to prove the VM is still bootable. A VM stopped by ~--max-actions~ always ends on a restart for the same reason.
+
+The phases, as shown in the live view and the timing report: ~create~, ~boot~, ~initial-login~ the first login prompt is treated differently from a restart, ~restart~, ~verify-login~ the login prompt after a restart, ~migrate~, ~snapshot~, ~done~.
+
+** Watching a run
+
+On a terminal there is a silly tui, in the style of bazel build:
+
+#+begin_example
+⠤ hvmstress 8 vms running, 12 actions done, 0 failed, 0 finished 1m 14s
+⠴ hvm-6b33d18a-001  restart -> verify-login           3s
+⠴ hvm-6b33d18a-004  initial-login -> migrate          1s
+⠤ hvm-6b33d18a-000  snapshot -> restart               0s
+...and 5 more vms with no row, --max-rows sets how many get one
+#+end_example
+
+- The top line is the whole runs status, with total duration.
+- Each VM row is the current phase, an arrow to the next phase, and how long it has been in *that current phase*.
+- As many rows of VMS as fit in your terminal are drawn, ~--max-rows~ overrides that. VMs without a row are counted in the footer and aren't visible. So if you do 100 vm's have a very tall terminal window or accept you won't see everything.
+- Log lines scroll above the rows, one for every phase that completes with how long it took, so you can watch where the time goes and get more detail on what is happening. For exmaple, what node a migration moves from and to.
+
+The live view needs a real terminal/pty/tty with ~TERM~ set to something other than ~dumb~. If stderr is piped, say by a wrapper like ~atmos~, there are no live view rows, only log lines. ~RUST_LOG~ changes how much is logged if you want way more details on what is going on underneath, ie ~RUST_LOG=hvmstress::console=debug~ shows the console output the login detection is looking at. You could use this to debug kube-rs k8s api calls.
+
+** When something fails
+
+A VM fails if any phase errors or takes longer than ~--phase-timeout~, ie it never boots or never gets to a login prompt on its console in a set time.
+
+- By default the whole run stops on first failure. All other VMs are deleted and the failed vm is *kept* for debugging root cause.
+- With the ~--chaos~ switch the failure is noted, the failed VM is retained, and a replacement vm is spawned so the load stays at the count passed in via ~-j~. After ~--max-failures~ in total, the tool will give up, so a broken cluster can't spawn replacements forever and use resources limitlessly.
+
+When it exits it prints a summary report on: how long it ran, how many VMs were started, actions performed, failures and why roughly, and the min/avg/max time of every phase across all VMs. Phases that failed or timed out are left out of the timings. Failed VMs are left in place and the report ends with how to find them, ie ~kubectl get vm -n <namespace> -l hvmstress/run=<run id>~.
+
+** Stopping a run
+
+Press ctrl-c or send ~SIGTERM~ to the procss. VMs that aren't failed are deleted, along with their disks, snapshots and migrations. Failed VMs are retained. Press ctrl-c again to skip automatic cleanup. The tool will print the ~kubectl delete vm -n <namespace> -l hvmstress/run=<run id>~ you'll need to run to cleanup by hand. Namespaces it creates are never deleted. That is a purely human task.
+
+Exit code is 0 when no failures in the run were seen and everything was cleaned up successfully, and 1 for any failure, or if it gave up or couldn't clean up.
+
+** Replaying a run
+
+The randomization seed is printed at the start of every run so that runs can be as repeatable as possible. Run again with ~--seed~ and each VM gets the same rough sequence of actions, barring things like nodes going up/down. Timing is still whatever the cluster it runs on has, and if the nodes available for a migration are different the sequence can drift. Its impossible to make this fully replicatable without a sequence log to replay and thats a bit extreme.
+
+** What it needs from the cluster
+
+- ~KUBECONFIG~ or in cluster config if you run from within k8s for an account that can manage VMs, claims, migrations, snapshots, and read pods and their logs in the target vm namespace. Create namespaces rbac needed too if the target one doesn't exist.
+- To list nodes, which is how migration targets are chosen. Without it hvmstress leaves the target to the scheduler to pick.
+- To list ~StorageClass~ and ~VolumeSnapshotClass~ to find out if snapshots work or not at startup.
+- At least two schedulable nodes that are ready, not cordoned, ~kubevirt.io/schedulable=true~ for migrations to work to other nodes at runtime. With one node, it simply restarts and snapshots and warns that it can't migrate at that time.
+- The storage class, image and network already setup and functional. Or it will eventually fail.
+
+The console is read from the ~guest-console-log~ container of the VM's ~virt-launcher~ pod, which is why the VMs are created with ~logSerialConsole: true~. The login prompt is recognized from the getty banner as KubeVirt only logs whole lines.
+
+* Getting the binaries
+
+Each release has them for every major platform, and the ~pre-release~ binary is rebuilt from the main branch on commit:
+
+| platform             | perdido                    | hvmstress                    |
+|----------------------+----------------------------+------------------------------|
+| Linux x86_64 (static) | ~perdido-linux-x86_64~       | ~hvmstress-linux-x86_64~       |
+| macOS Apple Silicon  | ~perdido-darwin-aarch64~     | ~hvmstress-darwin-aarch64~     |
+| Windows x86_64        | ~perdido-windows-x86_64.exe~ | ~hvmstress-windows-x86_64.exe~ |
+
+#+begin_src sh
+curl -Lo hvmstress https://github.com/mitchty/perdido/releases/download/pre-release/hvmstress-linux-x86_64
+chmod +x hvmstress
+./hvmstress --help
+#+end_src
+
+* Building
+
+Its a cargo workspace you should be able to run it "normally", but dependency management for builds is a you thing. Otherwise the nix flake provides all the batteries needed.
+
+To run the test suite, note perdido's is mostly html fragment parsing to prove out functions work, hvmstress's is mostly just planning, the timing, and a simulator along with clippy, docs, and ~cargo deny~, and build every variant:
+
+#+begin_src sh
+nix flake check -L
+#+end_src
+
+Build the fully static linux binaries.
 
 #+begin_src sh
 $ find $(nix build .#perdido-portable --print-out-paths --no-link) -iname perdido
 /nix/store/qvlngdb9i13nbm85kmx88mrnqmigg2fn-perdido-x86_64-unknown-linux-musl-0.1.0/bin/perdido
+$ find $(nix build .#hvmstress-portable --print-out-paths --no-link) -iname hvmstress
 #+end_src
 
-Windows:
+Windows cross compile (needs a linux build host):
 
 #+begin_src sh
 $ find $(nix build .#perdido-windows --print-out-paths --no-link) -iname perdido.exe
 /nix/store/q9yv6kfnpb9cfpp8ia5ks7dpzin5899j-perdido-x86_64-w64-mingw32-0.1.0/bin/perdido.exe
+$ find $(nix build .#hvmstress-windows --print-out-paths --no-link) -iname hvmstress.exe
 #+end_src
 
 Macos you'll need to build/run on a nix equipped mac. But its basically the same as the linux example.
+
+Both linux/macos have the same variants, ~NAME~ a fast release cargo profile build, ~NAME-release~, ~NAME-small~, ~NAME-portable~ and ~NAME-windows~ though that is linux only. Releases are built by github actions in ~.github/workflows/release.yaml~.

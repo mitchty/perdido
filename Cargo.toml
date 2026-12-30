@@ -8,6 +8,14 @@ license = "BlueOak-1.0.0"
 name = "perdido"
 path = "src/main.rs"
 
+# The root package is an implicit member, listed here are the extras. Both are
+# default members, otherwise a bare cargo clippy/nextest, which is what the
+# nix checks run, only ever looks at the root package.
+[workspace]
+resolver = "3"
+members = ["crates/hvmstress"]
+default-members = [".", "crates/hvmstress"]
+
 [dependencies]
 clap = { version = "4.6.7", features = ["derive"] }
 color-eyre = "0.6.5"

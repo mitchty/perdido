@@ -101,11 +101,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1787791264,
-        "narHash": "sha256-McI5qyG6D93sDBrLlmjWk20pYNj20ZrFpDWIzvdlGf4=",
+        "lastModified": 1797376391,
+        "narHash": "sha256-vX/W/LyBDE155RnYQDvfje5J1bjPXLpaR2dgMSJQpG4=",
         "owner": "mitchty",
         "repo": "flakelight-mitchty",
-        "rev": "17ca0262538de81bc7e568a3be149407856e2b18",
+        "rev": "e91d90db1e7e36816bd185603ce994a3530c9a00",
         "type": "github"
       },
       "original": {
@@ -125,11 +125,11 @@
         "nixpkgs": "nixpkgs_2"
       },
       "locked": {
-        "lastModified": 1788930311,
-        "narHash": "sha256-P80TkEE6sg28/mlAlI1pOFUyxssOYFLcNjqsTiRz3fM=",
+        "lastModified": 1798501129,
+        "narHash": "sha256-uigJrXzxAwRLk0tOqSXIs6o90ItYgzIt2tJt5M1oOnc=",
         "owner": "mitchty",
         "repo": "flakelight-rust",
-        "rev": "1f7bb0def5ab186f457c3eb5afcb37811a4db7a3",
+        "rev": "bee0e1417670cbdc8f689b461e3cefd0163bf4ae",
         "type": "github"
       },
       "original": {

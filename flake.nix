@@ -31,26 +31,71 @@
 
         defaultBinary = "perdido";
 
-        binaries.perdido = {
-          variants = {
-            default.cargoProfile = "release-fast";
-            release = {
-              cargoProfile = "release";
-              rustflags = "-D warnings";
+        # Same variants as perdido so it ships the same way, except every one
+        # that isn't a Windows cross compile links with mold, which doesn't do
+        # PE. On macOS that is mold's beta Mach-O linker.
+        binaries = {
+          hvmstress = {
+            crate = ./crates/hvmstress;
+            variants = {
+              default = {
+                cargoProfile = "release-fast";
+                mold = true;
+              };
+              release = {
+                cargoProfile = "release";
+                rustflags = "-D warnings";
+                mold = true;
+              };
+              small = {
+                cargoProfile = "release-small";
+                mold = true;
+              };
+              portable = {
+                portable = true;
+                cargoProfile = "release-small";
+                mold = true;
+              };
+              windows = {
+                cargoProfile = "release";
+                target = "x86_64-pc-windows-gnu";
+                systems = [
+                  "x86_64-linux"
+                  "aarch64-linux"
+                ];
+              };
             };
-            small.cargoProfile = "release-small";
-            portable = {
-              portable = true;
-              cargoProfile = "release-small";
-            };
+          };
 
-            windows = {
-              cargoProfile = "release";
-              target = "x86_64-pc-windows-gnu";
-              systems = [
-                "x86_64-linux"
-                "aarch64-linux"
-              ];
+          perdido = {
+            variants = {
+              default = {
+                cargoProfile = "release-fast";
+                mold = true;
+              };
+              release = {
+                cargoProfile = "release";
+                rustflags = "-D warnings";
+                mold = true;
+
+              };
+              small = {
+                cargoProfile = "release-small";
+                mold = true;
+              };
+              portable = {
+                portable = true;
+                cargoProfile = "release-small";
+                mold = true;
+              };
+              windows = {
+                cargoProfile = "release";
+                target = "x86_64-pc-windows-gnu";
+                systems = [
+                  "x86_64-linux"
+                  "aarch64-linux"
+                ];
+              };
             };
           };
         };
